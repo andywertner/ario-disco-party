@@ -16,12 +16,15 @@
         background:linear-gradient(#ff6ad5,#a14bff); box-shadow:0 6px 0 #5b21b6, 0 0 30px rgba(255,106,213,.7); animation:pulse 1s infinite alternate; }
   #ov button:active { transform:translateY(4px); box-shadow:0 2px 0 #5b21b6; }
   @keyframes pulse { to { transform:scale(1.06); } }
+  #spd { position:fixed; left:12px; bottom:12px; z-index:5; font:700 min(5.5vw,26px) "Chalkboard SE","Comic Sans MS",system-ui,sans-serif; padding:14px 22px; border:0; border-radius:40px; color:#3a2000; background:linear-gradient(#ffe66d,#ff9a2a); box-shadow:0 6px 0 #b35a00, 0 0 24px rgba(255,200,80,.6); cursor:pointer; touch-action:manipulation; display:none; }
+  #spd:disabled { opacity:.4; box-shadow:0 2px 0 #7a4a10; }
   #mute { position:fixed; right:12px; bottom:12px; font-size:28px; background:rgba(255,255,255,.15); border:0; border-radius:50%; width:52px; height:52px; cursor:pointer; color:#fff; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="ov"><h1>Ario's Disco Party!</h1><p>Fly Ario's UFO to the disco planet to dance with Ario's alien friends!<br>Move with your <b>mouse</b>, <b>finger</b>, or <b>arrow keys</b>. Dodge the space stuff! If you bump into <b>3 space things</b>, you have to <b>start over</b>!<br>Grab the <b>10 ⭐ stars</b> along the way!<br>Click to blast into <b>⚡ SPEED MODE</b> (you get 2!)</p><button id="btn">Blast Off!</button></div>
+<button id="spd">⚡ SPEED</button>
 <button id="mute" title="Sound on/off (M)">🔊</button>
 <script>
 (() => {
@@ -146,8 +149,7 @@ cv.addEventListener('pointermove', setTarget);
 cv.addEventListener('pointerdown', e => {
   initAudio(); setTarget(e);
   if (state === 'play') {
-    if (e.pointerType === 'touch') { const n = performance.now(); if (n - lastTap < 350) activateSpeed(); lastTap = n; } // double-tap on touch screens
-    else activateSpeed();
+    if (e.pointerType !== 'touch') activateSpeed(); // mouse/trackpad click; touch uses the SPEED button
   }
   if (state === 'party') {
     let hit = false;
@@ -155,6 +157,14 @@ cv.addEventListener('pointerdown', e => {
     if (!hit) { confetti(e.clientX, e.clientY, 30); sfx.star(); }
   }
 });
+const spdBtn = document.getElementById('spd');
+spdBtn.addEventListener('pointerdown', e => e.stopPropagation());
+spdBtn.addEventListener('click', e => { e.stopPropagation(); initAudio(); activateSpeed(); });
+function syncSpeedBtn() {
+  spdBtn.style.display = state === 'play' ? 'block' : 'none';
+  spdBtn.disabled = speedT > 0 || speedLeft <= 0;
+  spdBtn.textContent = speedLeft > 0 ? `⚡ SPEED x${speedLeft}` : '⚡ USED UP';
+}
 addEventListener('keydown', e => {
   keys[e.key.toLowerCase()] = true;
   if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(e.key.toLowerCase())) e.preventDefault();
@@ -645,7 +655,7 @@ function draw() {
 
 // ---------- loop ----------
 let last = performance.now();
-function frame(ts) { const dt = Math.min(0.05, (ts - last) / 1000); last = ts; update(dt); draw(); requestAnimationFrame(frame); }
+function frame(ts) { const dt = Math.min(0.05, (ts - last) / 1000); last = ts; update(dt); draw(); syncSpeedBtn(); requestAnimationFrame(frame); }
 titleScreen();
 requestAnimationFrame(frame);
 })();
