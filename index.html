@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Ario's Disco Party</title>
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#0b0620; touch-action:none; user-select:none; -webkit-user-select:none; }
+  canvas { display:block; width:100vw; height:100vh; cursor:crosshair; }
+  #ov { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center;
+        font-family:"Chalkboard SE","Comic Sans MS","Marker Felt",system-ui,sans-serif; color:#fff; background:rgba(10,5,35,.55); padding:20px; box-sizing:border-box; }
+  #ov.hidden { display:none; }
+  #ov h1 { font-size:min(9vw,72px); margin:0 0 10px; text-shadow:0 4px 0 #6a2fd0, 0 0 30px #ff7ae6; line-height:1.05; }
+  #ov p { font-size:min(4.5vw,26px); margin:6px 0 22px; max-width:640px; line-height:1.35; }
+  #ov button { font:inherit; font-size:min(7vw,40px); padding:14px 44px; border:0; border-radius:60px; color:#fff; cursor:pointer;
+        background:linear-gradient(#ff6ad5,#a14bff); box-shadow:0 6px 0 #5b21b6, 0 0 30px rgba(255,106,213,.7); animation:pulse 1s infinite alternate; }
+  #ov button:active { transform:translateY(4px); box-shadow:0 2px 0 #5b21b6; }
+  @keyframes pulse { to { transform:scale(1.06); } }
+  #mute { position:fixed; right:12px; bottom:12px; font-size:28px; background:rgba(255,255,255,.15); border:0; border-radius:50%; width:52px; height:52px; cursor:pointer; color:#fff; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ov"><h1>Ario's Disco Party!</h1><p>Fly Ario's UFO to the disco planet to dance with Ario's alien friends!<br>Move with your <b>mouse</b>, <b>finger</b>, or <b>arrow keys</b>. Dodge the space stuff! If you bump into <b>3 space things</b>, you have to <b>start over</b>!<br>Grab the <b>10 ⭐ stars</b> along the way!<br>Click to blast into <b>⚡ SPEED MODE</b> (you get 2!)</p><button id="btn">Blast Off!</button></div>
+<button id="mute" title="Sound on/off (M)">🔊</button>
+<script>
+(() => {
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const ov = document.getElementById('ov'), btn = document.getElementById('btn');
+const ovH1 = ov.querySelector('h1'), ovP = ov.querySelector('p');
+let W, H, S, M, DPR;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight; M = Math.min(W, H); S = M / 700;
+  cv.width = W * DPR; cv.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+addEventListener('resize', resize); resize();
+
+// ---------- helpers ----------
+const rand = (a, b) => a + Math.random() * (b - a);
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const TAU = Math.PI * 2;
+
+// ---------- audio ----------
+let ac = null, master = null, noiseBuf = null, muted = false, musicMode = 'journey', nextT = 0, stepIdx = 0;
+function initAudio() {
+  if (!ac) {
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    ac = new AC(); master = ac.createGain(); master.gain.value = muted ? 0 : 0.5; master.connect(ac.destination);
+    noiseBuf = ac.createBuffer(1, ac.sampleRate * 0.5, ac.sampleRate);
+    const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    nextT = ac.currentTime + 0.1; setInterval(scheduler, 25);
+  }
+  if (ac.state === 'suspended') ac.resume();
+}
+function tone(f, t, dur, type = 'sine', vol = 0.15, slideTo = null) {
+  if (!ac) return; const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t); if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.05);
+}
+function noise(t, dur, vol = 0.1, hp = 5000) {
+  if (!ac) return; const s = ac.createBufferSource(), g = ac.createGain(), f = ac.createBiquadFilter();
+  s.buffer = noiseBuf; f.type = hp > 0 ? 'highpass' : 'lowpass'; f.frequency.value = Math.abs(hp) || 800;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(f); f.connect(g); g.connect(master); s.start(t); s.stop(t + dur + 0.05);
+}
+const NOTES = [261.63, 293.66, 329.63, 392, 440, 523.25, 587.33, 659.25, 783.99];
+const BASS = [65.41, 65.41, 87.31, 98];
+const LEAD = [5,-1,7,-1,8,-1,7,5,  4,-1,5,7,-1,5,4,-1, 5,-1,7,-1,8,7,5,7,  8,-1,7,5,4,5,7,-1];
+function scheduler() {
+  if (!ac) return;
+  while (nextT < ac.currentTime + 0.12) {
+    const party = musicMode === 'party', bpm = party ? 122 : 92, step = 60 / bpm / 4, t = nextT, i = stepIdx;
+    if (party) {
+      if (i % 4 === 0) tone(150, t, 0.18, 'sine', 0.5, 45);
+      if (i % 2 === 1) noise(t, 0.04, 0.12, 7000);
+      if (i % 8 === 4) noise(t, 0.12, 0.2, 1500);
+      if (i % 2 === 0) tone(BASS[(i >> 4) % 4] * (i % 4 === 2 ? 2 : 1), t, step * 1.6, 'sawtooth', 0.12);
+      const L = LEAD[i % 32]; if (L >= 0) tone(NOTES[L], t, step * 1.5, 'square', 0.07);
+    } else {
+      if (i % 2 === 0) tone(NOTES[[0,2,4,2,5,4,2,1][(i >> 1) % 8]], t, step * 3, 'triangle', 0.07);
+      if (i % 16 === 0) tone(BASS[(i >> 4) % 4], t, step * 12, 'sine', 0.18);
+    }
+    nextT += step; stepIdx++;
+  }
+}
+const sfx = {
+  star() { if (!ac) return; const t = ac.currentTime; tone(880, t, 0.1, 'triangle', 0.2); tone(1320, t + 0.08, 0.15, 'triangle', 0.2); },
+  hit() { if (!ac) return; const t = ac.currentTime; noise(t, 0.35, 0.35, -700); tone(160, t, 0.3, 'sawtooth', 0.25, 50); },
+  whoosh() { if (!ac) return; const t = ac.currentTime; noise(t, 0.8, 0.3, -1200); tone(120, t, 0.7, 'sawtooth', 0.2, 700); tone(240, t, 0.7, 'square', 0.06, 1400); },
+  womp() { // sad trombone: womp womp womp
+    if (!ac) return; const t = ac.currentTime + 0.3;
+    [[330, 296, 0.32, 0], [294, 262, 0.32, 0.42], [262, 208, 0.9, 0.84]].forEach(([f, to, d, o]) => { tone(f, t + o, d, 'sawtooth', 0.14, to); tone(f / 2, t + o, d, 'square', 0.06, to / 2); });
+  },
+  boing() { if (!ac) return; const t = ac.currentTime; tone(300, t, 0.25, 'sine', 0.3, 900); },
+  fanfare() { if (!ac) return; const t = ac.currentTime; [0,2,4,5,7,8].forEach((n, k) => tone(NOTES[n], t + k * 0.11, 0.3, 'square', 0.1)); },
+};
+const muteBtn = document.getElementById('mute');
+function toggleMute() { muted = !muted; if (master) master.gain.value = muted ? 0 : 0.5; muteBtn.textContent = muted ? '🔇' : '🔊'; }
+muteBtn.addEventListener('click', e => { e.stopPropagation(); toggleMute(); });
+muteBtn.addEventListener('pointerdown', e => e.stopPropagation());
+
+// ---------- state ----------
+let state = 'title', prog = 0, lives = 3, starsGot = 0, starsSpawned = 0, inv = 0, shake = 0, time = 0, arriveT = 0, banner = null, bannerIdx = 0, oopsT = 0;
+const DURATION = 55;
+const player = { x: 0, y: 0, tx: 0, ty: 0, vy: 0 };
+let descSfx = false, speedLeft = 2, speedT = 0, boost = 0, lastPtr = null, lastTap = 0;
+const SPEED_TIME = 5;
+const TOTAL_STARS = 10;
+let obstacles = [], pickups = [], parts = [], spawnT = 0, starT = 0, planetQueue = [];
+const keys = {};
+const friendColors = ['#ffa3e8', '#ffd93d', '#4dd2ff', '#ff9a3d', '#b58cff', '#ff5c5c', '#7dffb0', '#4d7bff'];
+const slots = [0, 1, 2, 3, 4, 5, 6, 7, 8]; // slot 4 = Ario
+const dancers = slots.map(i => ({
+  slot: i, ario: i === 4, color: i === 4 ? '#6bff5a' : friendColors[i > 4 ? i - 1 : i], variant: i === 4 ? 0 : (i % 3),
+  phase: Math.random() * 6, jump: 0, x: 0, y: 0, s: 1,
+}));
+const stars = Array.from({ length: 140 }, () => ({ x: Math.random(), y: Math.random(), z: rand(0.2, 1), tw: Math.random() * 6 }));
+const blobs = Array.from({ length: 5 }, (_, i) => ({ x: Math.random(), y: Math.random(), r: rand(0.25, 0.5), h: rand(240, 330), z: rand(0.05, 0.12) }));
+
+function resetGame() {
+  prog = 0; lives = 3; starsGot = 0; starsSpawned = 0; inv = 0; shake = 0; obstacles = []; pickups = []; parts = []; spawnT = 1; starT = 1;
+  bannerIdx = 0; banner = null; arriveT = 0; speedLeft = 2; speedT = 0; boost = 0; descSfx = false; planetQueue = shufflePlanets();
+  player.x = player.tx = W * 0.18; player.y = player.ty = H / 2;
+  musicMode = 'journey';
+}
+function showOverlay(h, p, b, cb) {
+  ovH1.innerHTML = h; ovP.innerHTML = p; btn.textContent = b; ov.classList.remove('hidden'); btn.onclick = e => { e.stopPropagation(); initAudio(); ov.classList.add('hidden'); cb(); };
+}
+function titleScreen() {
+  state = 'title'; resetGame();
+  showOverlay("Ario's Disco Party!", 'Fly Ario\'s UFO to the disco planet to dance with Ario\'s alien friends!<br>Move with your <b>mouse</b>, <b>finger</b>, or <b>arrow keys</b>. Dodge the space stuff! If you bump into <b>3 space things</b>, you have to <b>start over</b>!<br>Grab the <b>10 ⭐ stars</b> along the way!<br>Click to blast into <b>⚡ SPEED MODE</b> (you get 2!)', 'Blast Off!', () => { resetGame(); state = 'play'; });
+}
+
+// ---------- input ----------
+function setTarget(e) { lastPtr = { x: e.clientX, y: e.clientY }; if (state === 'play' && speedT <= 0) { player.tx = e.clientX; player.ty = e.clientY; } }
+function activateSpeed() {
+  if (state !== 'play' || speedT > 0 || speedLeft <= 0) return;
+  speedLeft--; speedT = SPEED_TIME; sfx.whoosh(); banner = { text: 'SPEED MODE!! ⚡', t: 2.2 };
+}
+cv.addEventListener('pointermove', setTarget);
+cv.addEventListener('pointerdown', e => {
+  initAudio(); setTarget(e);
+  if (state === 'play') {
+    if (e.pointerType === 'touch') { const n = performance.now(); if (n - lastTap < 350) activateSpeed(); lastTap = n; } // double-tap on touch screens
+    else activateSpeed();
+  }
+  if (state === 'party') {
+    let hit = false;
+    for (const d of dancers) if (Math.hypot(e.clientX - d.x, e.clientY - (d.y - d.s * 1.2)) < d.s * 1.5 && (d.ario ? true : true)) { d.jump = 1; hit = true; sfx.boing(); burst(d.x, d.y - d.s, d.color, 14); }
+    if (!hit) { confetti(e.clientX, e.clientY, 30); sfx.star(); }
+  }
+});
+addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(e.key.toLowerCase())) e.preventDefault();
+  if (e.key.toLowerCase() === 'm') toggleMute();
+  if ((e.key === ' ' || e.key === 'Enter') && !ov.classList.contains('hidden')) btn.click();
+  else if (e.key === ' ' && !e.repeat) { initAudio(); activateSpeed(); }
+});
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+// ---------- spawning ----------
+// every planet type appears exactly once per game, in a random order, spread across the trip
+function shufflePlanets() { const a = [0, 1, 2, 3, 4, 5, 6]; for (let i = 6; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+const PLANET_START = 0.07, PLANET_GAP = 0.115;
+const PLANET_NAMES = ['rocky', 'gas', 'ringed', 'ice', 'lava', 'ocean', 'lumpy'];
+function spawnPlanet(speed, t) {
+  const o = { kind: 'planet', ptype: t, x: 0, y: 0, rot: rand(0, TAU), vr: 0, seed: Math.random(), hit: 0.92, sp: rand(0.25, 0.6), lon0: rand(0, TAU) };
+  const rr = [[60, 78], [100, 118], [56, 68], [70, 88], [68, 86], [74, 92], [54, 68]][t];
+  o.r = rand(rr[0], rr[1]) * S; o.vx = -speed * rand(0.42, 0.55); o.vy = rand(-12, 12) * S;
+  const feats = (n, c, wmin, wmax, hmul = 1, latmax = 1.1) => Array.from({ length: n }, () => { const w = rand(wmin, wmax); return { lon: rand(0, TAU), lat: rand(-latmax, latmax), w, h: w * hmul, c: typeof c === 'function' ? c() : c }; });
+  if (t === 0) { o.c0 = '#d58cff'; o.c1 = '#3a1068'; o.atm = 'rgba(190,100,255,.55)'; o.feats = feats(9, 'rgba(40,10,80,.5)', 0.1, 0.22).concat(feats(14, '#7dfff0', 0.025, 0.05)); }
+  if (t === 1) { o.c0 = '#e4ff8a'; o.c1 = '#27a06a'; o.atm = 'rgba(160,255,130,.5)'; o.feats = feats(9, 'rgba(255,90,200,.65)', 0.12, 0.26).concat(feats(5, 'rgba(255,255,220,.5)', 0.15, 0.3, 0.4)); }
+  if (t === 2) { o.c0 = '#ffd86b'; o.c1 = '#d63f7e'; o.atm = 'rgba(255,170,120,.5)'; o.tilt = -1.1; o.ringCols = [['#b8ff6b', 1.35, 0.08], ['#5ff0ff', 1.58, 0.14], ['#b8ff6b', 1.85, 0.07]]; o.feats = feats(6, 'rgba(120,20,80,.3)', 0.1, 0.2); o.hit = 0.92;
+    const R = 1.6 * o.r; o.parts = [-1, 1].map(k => ({ dx: k * R * Math.cos(o.tilt), dy: k * R * Math.sin(o.tilt), r: o.r * 0.28 })); }
+  if (t === 3) { o.c0 = '#f6f0ff'; o.c1 = '#7a9cf0'; o.atm = 'rgba(200,200,255,.6)'; o.feats = feats(8, () => Math.random() < 0.5 ? 'rgba(255,255,255,.6)' : 'rgba(110,90,220,.3)', 0.1, 0.3, 0.5); }
+  if (t === 4) { o.c0 = '#5a2218'; o.c1 = '#12060a'; o.atm = 'rgba(255,100,30,.75)'; o.feats = feats(16, () => Math.random() < 0.5 ? '#ff7a1f' : '#ffc14a', 0.04, 0.14, 1.6); }
+  if (t === 5) { o.c0 = '#8bffd8'; o.c1 = '#0a6a72'; o.atm = 'rgba(100,255,210,.55)'; o.feats = feats(5, '#ffb347', 0.2, 0.38, 0.7, 0.8).concat(feats(7, 'rgba(255,190,255,.55)', 0.18, 0.35, 0.18)); }
+  if (t === 6) { o.c0 = '#d6c2f0'; o.c1 = '#6a5a8a'; o.vr = rand(-0.5, 0.5); o.hit = 0.82; o.pts = Array.from({ length: 12 }, (_, i) => ({ a: i / 12 * TAU, d: rand(0.74, 1.12) })); o.crat = Array.from({ length: 5 }, () => ({ a: rand(0, TAU), d: rand(0, 0.6), r: rand(0.08, 0.2) })); }
+  const margin = o.r + 40 * S;
+  o.x = W + o.r * 2.4 + 80 * S; o.y = Math.random() < 0.4 ? clamp(player.y + rand(-100, 100) * S, margin, H - margin) : rand(margin, H - margin);
+  obstacles.push(o);
+}
+function hitsObstacle(o) {
+  const pr = 22 * S;
+  if (Math.hypot(o.x - player.x, o.y - player.y) < o.r * o.hit + pr) return true;
+  if (o.parts) for (const q of o.parts) if (Math.hypot(o.x + q.dx - player.x, o.y + q.dy - player.y) < q.r + pr) return true;
+  return false;
+}
+function spawnObstacle() {
+  const type = Math.random(), speed = lerp(230, 380, prog) * S;
+  const nearP = Math.random() < 0.4;
+  const margin = 70 * S, y = nearP ? clamp(player.y + rand(-120, 120) * S, margin, H - margin) : rand(margin, H - margin);
+  const o = { x: W + 100 * S, y, rot: rand(0, TAU), vr: rand(-1.5, 1.5), seed: Math.random() };
+  if (type < 0.6) { // asteroid
+    o.kind = 'ast'; o.r = rand(26, 58) * S; o.vx = -speed * rand(0.8, 1.2); o.vy = rand(-30, 30) * S; o.hit = 0.82;
+    o.pts = Array.from({ length: 10 }, (_, i) => ({ a: i / 10 * TAU, d: rand(0.78, 1.08) }));
+  } else if (type < 0.82) { // comet
+    o.kind = 'comet'; o.r = 16 * S; o.vx = -speed * 1.6; o.vy = rand(-60, 60) * S; o.hit = 1;
+  } else { // satellite / space junk
+    o.kind = 'sat'; o.r = 28 * S; o.vx = -speed * 0.7; o.vy = rand(-40, 40) * S; o.vr *= 0.5; o.hit = 0.8;
+  }
+  obstacles.push(o);
+}
+function spawnPickup() {
+  starsSpawned++;
+  const margin = 60 * S;
+  pickups.push({ x: W + 40 * S, y: rand(margin, H - margin), r: 18 * S, vx: -lerp(230, 380, prog) * S * 0.8, t: Math.random() * 6 });
+}
+function burst(x, y, color, n = 20) {
+  for (let i = 0; i < n; i++) { const a = rand(0, TAU), v = rand(60, 320) * S; parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rand(0.4, 0.9), max: 0.9, c: color, s: rand(3, 8) * S, kind: 'dot' }); }
+}
+function confetti(x, y, n = 40) {
+  const cols = ['#ff6ad5', '#ffd93d', '#4dd2ff', '#7dffb0', '#ff9a3d', '#b58cff'];
+  for (let i = 0; i < n; i++) { const a = rand(-Math.PI * 0.95, -Math.PI * 0.05), v = rand(150, 520) * S; parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rand(1.5, 3), max: 3, c: cols[i % cols.length], s: rand(6, 12) * S, rot: rand(0, TAU), vr: rand(-8, 8), kind: 'conf' }); }
+}
+
+// ---------- update ----------
+const BANNERS = [[0.01, 'Zoom! Find the disco planet! 🛸'], [0.07, 'Click for SPEED MODE! ⚡'], [0.2, 'Look out for asteroids! ☄️'], [0.5, 'Something sparkly ahead... a disco planet! Your friends are waiting! 🪩'], [0.85, 'Almost there!!']];
+function satPos() {
+  const far = { x: W * 0.86, y: H * 0.52, r: 0.15 * M }, party = { x: W * 0.5, y: H * 0.6, r: 0.25 * M };
+  if (state === 'party') return party;
+  if (state === 'arrive') { const u = smooth(0, 1, arriveT / 4.5); return { x: lerp(far.x, party.x, u), y: lerp(far.y, party.y, u), r: lerp(far.r, party.r, u) }; }
+  const e = smooth(0.45, 0.95, prog); return { x: lerp(W + far.r * 2.3, far.x, e), y: far.y, r: far.r };
+}
+function partySpot() { const s = satPos(); return { x: s.x - s.r * 2.3, y: s.y - s.r * 1.1 }; }
+
+function update(dt) {
+  time += dt;
+  boost += ((speedT > 0 ? 1 : 0) - boost) * (1 - Math.exp(-5 * dt));
+  const mul = 1 + 1.5 * boost;
+  shake = Math.max(0, shake - dt); inv = Math.max(0, inv - dt);
+  dancers.forEach(d => { d.jump = Math.max(0, d.jump - dt * 1.8); });
+  for (const p of parts) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; if (p.kind === 'conf') { p.vy += 500 * S * dt; p.vx *= 0.99; p.rot += p.vr * dt; } else { p.vx *= 0.96; p.vy *= 0.96; } }
+  parts = parts.filter(p => p.life > 0);
+
+  if (state === 'play' || state === 'oops') {
+    // keyboard moves the target
+    const k = 560 * S * dt;
+    if (state === 'play' && speedT <= 0) {
+      if (keys['arrowleft'] || keys['a']) player.tx -= k; if (keys['arrowright'] || keys['d']) player.tx += k;
+      if (keys['arrowup'] || keys['w']) player.ty -= k; if (keys['arrowdown'] || keys['s']) player.ty += k;
+    }
+    player.tx = clamp(player.tx, 50 * S, W - 50 * S); player.ty = clamp(player.ty, 80 * S, H - 40 * S);
+    const f = 1 - Math.exp(-(speedT > 0 ? 4 : 9) * dt);
+    player.x += (player.tx - player.x) * f; player.y += (player.ty - player.y) * f;
+  }
+
+  if (state === 'play') {
+    if (speedT > 0) { // SPEED MODE: autopilot dodges everything and blasts forward
+      speedT -= dt; shake = Math.max(shake, 0.05);
+      player.tx = W * 0.5; let ty = player.ty;
+      for (const o of obstacles) {
+        const dx = o.x - player.x;
+        if (dx > -o.r * 2.2 - 40 * S && dx < 750 * S + o.r * 2) {
+          const need = o.r * (o.kind === 'planet' ? 1.05 : o.hit) + 80 * S, d = ty - o.y;
+          if (Math.abs(d) < need) ty += (d >= 0 ? 1 : -1) * (need - Math.abs(d)) * Math.min(1, dt * 14);
+        }
+      }
+      player.ty = clamp(ty, 80 * S, H - 40 * S);
+      for (let i = 0; i < 3; i++) parts.push({ x: player.x - 60 * S, y: player.y + rand(-12, 12) * S, vx: -rand(300, 700) * S, vy: rand(-60, 60) * S, life: rand(0.3, 0.6), max: 0.6, c: Math.random() < 0.5 ? '#ffb347' : '#fff2a0', s: rand(3, 7) * S, kind: 'dot' });
+      if (speedT <= 0) { speedT = 0; inv = Math.max(inv, 1); if (lastPtr) { player.tx = lastPtr.x; player.ty = lastPtr.y; } else { player.tx = W * 0.18; } }
+    }
+    prog += dt * mul / DURATION;
+    if (bannerIdx < BANNERS.length && prog >= BANNERS[bannerIdx][0]) { banner = { text: BANNERS[bannerIdx][1], t: 3 }; bannerIdx++; }
+    if (planetQueue.length && prog >= PLANET_START + PLANET_GAP * (7 - planetQueue.length) && !obstacles.some(q => q.kind === 'planet' && q.x > W * 0.55)) spawnPlanet(lerp(230, 380, prog) * S, planetQueue.pop());
+    if (prog < 0.92) {
+      spawnT -= dt * mul; if (spawnT <= 0) { spawnObstacle(); spawnT = lerp(1.05, 0.5, prog) * rand(0.7, 1.2); }
+    }
+    if (starsSpawned < TOTAL_STARS && prog >= 0.03 + 0.085 * starsSpawned) spawnPickup(); // exactly 10 stars per game, spread across the trip
+
+    for (const o of obstacles) {
+      o.x += o.vx * dt * mul; o.y += o.vy * dt; o.rot += o.vr * dt;
+      if (inv <= 0 && speedT <= 0 && hitsObstacle(o)) {
+        o.dead = true; lives--; inv = 2; shake = 0.4; sfx.hit(); burst(o.x, o.y, '#ffb347', 26); burst(player.x, player.y, '#ffffff', 12);
+        if (lives <= 0) { sfx.womp(); resetGame(); inv = 1.5; bannerIdx = 1; banner = { text: 'Oops, you hit three space things.\nYou have to start over now.', t: 3.6, d: 3.6 }; break; } // 3 bumps = start the whole trip over
+      }
+    }
+    for (const p of pickups) {
+      p.x += p.vx * dt * mul; p.t += dt;
+      if (Math.hypot(p.x - player.x, p.y - player.y) < p.r + 36 * S) { p.dead = true; starsGot++; sfx.star(); burst(p.x, p.y, '#ffe66d', 10); }
+    }
+    obstacles = obstacles.filter(o => !o.dead && o.x > -150 * S - o.r * 2.3);
+    pickups = pickups.filter(p => !p.dead && p.x > -50 * S);
+    if (state === 'play' && prog >= 1) { state = 'arrive'; arriveT = 0; speedT = 0; sfx.fanfare(); }
+  }
+  if (state === 'oops') {
+    obstacles.forEach(o => { o.x += o.vx * dt; o.y += o.vy * dt; o.rot += o.vr * dt; });
+    oopsT += dt;
+    if (oopsT > 0.8 && ov.classList.contains('hidden')) {
+      showOverlay('Oh no, bump bump bump! 💥', 'Ario bumped a lot! Try again from here. You can do it!', 'Keep Going!', () => { lives = 3; inv = 2.5; obstacles = []; state = 'play'; });
+    }
+  }
+  if (state === 'arrive') {
+    arriveT += dt;
+    obstacles.forEach(o => { o.x -= 400 * S * dt; });
+    pickups.forEach(p => { p.x -= 400 * S * dt; });
+    const sp = partySpot(), f = 1 - Math.exp(-2.5 * dt);
+    player.x += (sp.x - player.x) * f; player.y += (sp.y - player.y) * f;
+    if (!descSfx && arriveT > 3.5) { descSfx = true; sfx.star(); }
+    if (arriveT > 5.8) { state = 'party'; dancers.find(d => d.ario).jump = 1; musicMode = 'party'; stepIdx = 0; confetti(W / 2, H * 0.7, 120); showPartyBtn(); }
+  }
+  if (state === 'party') {
+    const sp = partySpot(); player.x = sp.x + Math.sin(time * 2) * 6 * S; player.y = sp.y + Math.cos(time * 1.7) * 8 * S;
+    if (Math.random() < dt * 4) confetti(rand(0, W), -10, 4);
+    for (const p of parts) if (p.kind === 'conf' && p.vy < 0 && p.y < 0) p.vy = Math.abs(p.vy);
+  }
+  if (banner) { banner.t -= dt; if (banner.t <= 0) banner = null; }
+}
+let partyBtnShown = false;
+function showPartyBtn() { partyBtnShown = false; setTimeout(() => { if (state === 'party') { showOverlayMini(); } }, 6000); }
+const mini = document.createElement('button');
+mini.textContent = 'Play Again 🛸';
+Object.assign(mini.style, { position: 'fixed', left: '50%', bottom: '16px', transform: 'translateX(-50%)', font: '700 min(6vw,28px) "Chalkboard SE","Comic Sans MS",sans-serif', padding: '10px 30px', border: 0, borderRadius: '40px', color: '#fff', background: 'linear-gradient(#ff6ad5,#a14bff)', cursor: 'pointer', display: 'none', zIndex: 5 });
+document.body.appendChild(mini);
+function showOverlayMini() { mini.style.display = 'block'; }
+mini.addEventListener('pointerdown', e => e.stopPropagation());
+mini.addEventListener('click', e => { e.stopPropagation(); mini.style.display = 'none'; resetGame(); state = 'play'; });
+
+// ---------- drawing ----------
+function drawSpeedLines() {
+  ctx.save(); ctx.lineCap = 'round';
+  for (let i = 0; i < 34; i++) {
+    const h = Math.sin(i * 12.9898) * 43758.5453, y = (h - Math.floor(h)) * H, v = 2200 + (i % 5) * 500, len = (120 + (i % 7) * 40) * S * (1 + boost);
+    const x = W + 100 - ((time * v + i * 331) % (W + 400));
+    ctx.strokeStyle = `rgba(${i % 2 ? '170,240,255' : '255,220,170'},${0.35 * boost})`; ctx.lineWidth = (2 + (i % 3)) * S;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + len, y); ctx.stroke();
+  }
+  ctx.restore();
+}
+function drawBackground() {
+  // disco lights fade in as we arrive (0 = normal space, 1 = full party)
+  const pf = state === 'party' ? 1 : state === 'arrive' ? smooth(1.5, 4.5, arriveT) : 0;
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#0b0620'); g.addColorStop(1, '#1d0f45');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  if (pf > 0) {
+    const h = (time * 30) % 360, pg = ctx.createLinearGradient(0, 0, 0, H);
+    pg.addColorStop(0, `hsl(${(h + 260) % 360},60%,12%)`); pg.addColorStop(1, `hsl(${(h + 300) % 360},65%,22%)`);
+    ctx.globalAlpha = pf; ctx.fillStyle = pg; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1;
+  }
+  let spd = state === 'play' ? lerp(230, 380, prog) : state === 'arrive' ? 300 : 30; spd *= (1 + 1.5 * boost);
+  for (const b of blobs) {
+    const x = ((b.x * W * 1.5 - time * spd * b.z * S) % (W * 1.5) + W * 1.5) % (W * 1.5) - W * 0.25, y = b.y * H, r = b.r * M * 1.4;
+    const rg = ctx.createRadialGradient(x, y, 0, x, y, r); rg.addColorStop(0, `hsla(${b.h},80%,50%,.22)`); rg.addColorStop(1, 'transparent');
+    ctx.fillStyle = rg; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  for (const s of stars) {
+    const x = ((s.x * W - time * spd * s.z * 0.5 * S) % W + W) % W, y = s.y * H;
+    const a = 0.4 + 0.6 * Math.abs(Math.sin(time * 2 + s.tw));
+    ctx.fillStyle = `rgba(255,255,255,${a * s.z})`; ctx.beginPath(); ctx.arc(x, y, s.z * 2 * S + 0.3, 0, TAU); ctx.fill();
+  }
+  if (pf > 0) { // disco beams
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 5; i++) {
+      const a = Math.sin(time * 1.3 + i * 1.7) * 0.6, x = W * (i + 0.5) / 5, hue = (time * 80 + i * 70) % 360;
+      ctx.fillStyle = `hsla(${hue},100%,60%,${0.13 * pf})`; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + Math.tan(a - 0.15) * H, H); ctx.lineTo(x + Math.tan(a + 0.15) * H, H); ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function drawAlien(x, y, s, color, t, variant, phase, jump, calm = false) {
+  const sp = calm ? 3 : 8, w = Math.sin(t * sp + phase), w2 = Math.sin(t * sp + phase + Math.PI);
+  const hop = calm ? 0 : Math.abs(Math.sin(t * 4 + phase)) * s * 0.25 + Math.sin(jump * Math.PI) * s * 2;
+  ctx.save(); ctx.translate(x, y - hop); if (calm) ctx.rotate(Math.sin(t * 2.2) * 0.14); ctx.scale(1 + w * 0.05, 1 - w * 0.05);
+  ctx.lineCap = 'round'; ctx.strokeStyle = color; ctx.lineWidth = s * 0.16;
+  // legs
+  ctx.beginPath(); ctx.moveTo(-s * 0.2, -s * 0.5); ctx.lineTo(-s * 0.3 + w * s * 0.12, 0); ctx.moveTo(s * 0.2, -s * 0.5); ctx.lineTo(s * 0.3 + w2 * s * 0.12, 0); ctx.stroke();
+  // arms
+  ctx.beginPath(); ctx.moveTo(-s * 0.35, -s * 0.8); ctx.lineTo(-s * 0.85, -s * (1.2 + 0.5 * w)); ctx.moveTo(s * 0.35, -s * 0.8); ctx.lineTo(s * 0.85, -s * (1.2 + 0.5 * w2)); ctx.stroke();
+  // antennae
+  ctx.lineWidth = s * 0.08; ctx.beginPath(); ctx.moveTo(-s * 0.3, -s * 1.9); ctx.lineTo(-s * 0.5 + w * s * 0.1, -s * 2.4); ctx.moveTo(s * 0.3, -s * 1.9); ctx.lineTo(s * 0.5 + w2 * s * 0.1, -s * 2.4); ctx.stroke();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(-s * 0.5 + w * s * 0.1, -s * 2.45, s * 0.12, 0, TAU); ctx.arc(s * 0.5 + w2 * s * 0.1, -s * 2.45, s * 0.12, 0, TAU); ctx.fill();
+  // body + head
+  ctx.fillStyle = color; ctx.beginPath(); ctx.ellipse(0, -s * 0.7, s * 0.5, s * 0.55, 0, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(0, -s * 1.5, s * 0.85, s * 0.7, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.25)'; ctx.beginPath(); ctx.ellipse(-s * 0.3, -s * 1.8, s * 0.25, s * 0.15, -0.5, 0, TAU); ctx.fill();
+  // eyes
+  const eyes = variant === 1 ? [[0, 0.3]] : variant === 2 ? [[-0.4, 0.2], [0, 0.28], [0.4, 0.2]] : [[-0.3, 0.24], [0.3, 0.24]];
+  for (const [ex, er] of eyes) {
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ex * s, -s * 1.55, er * s, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#222'; ctx.beginPath(); ctx.arc(ex * s + Math.sin(t * 3 + phase) * er * s * 0.3, -s * 1.55, er * s * 0.5, 0, TAU); ctx.fill();
+  }
+  // smile
+  ctx.strokeStyle = '#222'; ctx.lineWidth = s * 0.07; ctx.beginPath(); ctx.arc(0, -s * 1.3, s * 0.25, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+  ctx.restore();
+}
+
+function drawDiscoBall(r) {
+  const ROWS = 14, COLS = 24, spin = time * 0.35;
+  // dark mirror base so the gaps between tiles look like grout
+  const bg = ctx.createRadialGradient(-r * 0.35, -r * 0.35, r * 0.1, 0, 0, r); bg.addColorStop(0, '#9aa0c0'); bg.addColorStop(1, '#14172e');
+  ctx.save(); ctx.shadowColor = `hsl(${(time * 60) % 360},100%,65%)`; ctx.shadowBlur = r * 0.3; ctx.fillStyle = bg; ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fill(); ctx.restore();
+  ctx.save(); ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.clip();
+  const lx = -0.5, ly = -0.5, lz = 0.7, ll = Math.hypot(lx, ly, lz);
+  for (let row = 0; row < ROWS; row++) {
+    const lat0 = -Math.PI / 2 + Math.PI * row / ROWS, lat1 = -Math.PI / 2 + Math.PI * (row + 1) / ROWS, latM = (lat0 + lat1) / 2;
+    for (let col = 0; col < COLS; col++) {
+      const L0 = spin + TAU * col / COLS, L1 = spin + TAU * (col + 1) / COLS, LM = (L0 + L1) / 2;
+      const cz = Math.cos(LM) * Math.cos(latM); if (cz < -0.1) continue;
+      const nx = Math.cos(latM) * Math.sin(LM), ny = Math.sin(latM);
+      const lit = Math.max(0, (nx * lx + ny * ly + cz * lz) / ll);
+      const hsh = Math.sin(row * 127.1 + col * 311.7) * 43758.5453, hf = hsh - Math.floor(hsh);
+      const sparkle = Math.sin(time * 2.2 + hf * 60) > 0.9;
+      const P = (lat, L) => [r * Math.cos(lat) * Math.sin(L), r * Math.sin(lat)];
+      const a = P(lat0, L0), b = P(lat0, L1), c = P(lat1, L1), d = P(lat1, L0);
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.lineTo(c[0], c[1]); ctx.lineTo(d[0], d[1]); ctx.closePath();
+      const lum = 28 + 50 * lit + 8 * hf;
+      ctx.fillStyle = sparkle ? '#ffffff' : `hsl(${220 + hf * 20},12%,${lum}%)`; ctx.fill();
+      if (!sparkle && hf > 0.55) { ctx.fillStyle = `hsla(${(hf * 720 + time * 90) % 360},95%,60%,${0.12 + 0.4 * lit})`; ctx.fill(); } // tiles catching the party lights
+      ctx.strokeStyle = 'rgba(10,12,30,.55)'; ctx.lineWidth = Math.max(0.6, r * 0.012); ctx.stroke();
+      if (sparkle && cz > 0.2) { // little glint
+        const cx = (a[0] + c[0]) / 2, cy = (a[1] + c[1]) / 2, g = r * 0.09;
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1, r * 0.015); ctx.beginPath(); ctx.moveTo(cx - g, cy); ctx.lineTo(cx + g, cy); ctx.moveTo(cx, cy - g); ctx.lineTo(cx, cy + g); ctx.stroke();
+      }
+    }
+  }
+  // roundness shading + shine
+  const sh = ctx.createRadialGradient(-r * 0.4, -r * 0.4, r * 0.4, -r * 0.4, -r * 0.4, r * 1.7); sh.addColorStop(0, 'rgba(0,0,20,0)'); sh.addColorStop(1, 'rgba(0,0,25,.6)');
+  ctx.fillStyle = sh; ctx.fillRect(-r, -r, r * 2, r * 2);
+  const hl = ctx.createRadialGradient(-r * 0.45, -r * 0.45, 0, -r * 0.45, -r * 0.45, r * 0.4); hl.addColorStop(0, 'rgba(255,255,255,.55)'); hl.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = hl; ctx.fillRect(-r, -r, r * 2, r * 2);
+  ctx.restore();
+}
+
+function drawPlanet(sat) {
+  const { x, y, r } = sat, tilt = -0.28, flat = 0.27;
+  const bands = [{ R: 1.3, w: 0.07, c: '#3df2d0' }, { R: 1.5, w: 0.13, c: '#9b5cff' }, { R: 1.72, w: 0.17, c: '#ff5ce1' }, { R: 1.97, w: 0.06, c: '#7ef0ff' }];
+  const ring = (a0, a1) => { for (const b of bands) { ctx.strokeStyle = b.c; ctx.shadowColor = b.c; ctx.shadowBlur = r * 0.12; ctx.lineWidth = b.w * r; ctx.beginPath(); ctx.ellipse(0, 0, b.R * r, b.R * r * flat, 0, a0, a1); ctx.stroke(); } ctx.shadowBlur = 0; };
+  const glow = ctx.createRadialGradient(x, y, r * 0.5, x, y, r * 3); glow.addColorStop(0, `hsla(${(time * 50) % 360},100%,65%,${0.28 + 0.1 * Math.sin(time * 4)})`); glow.addColorStop(0.5, `hsla(${(time * 50 + 120) % 360},100%,60%,.08)`); glow.addColorStop(1, 'transparent');
+  ctx.fillStyle = glow; ctx.fillRect(x - r * 3, y - r * 3, r * 6, r * 6);
+  ctx.save(); ctx.translate(x, y); ctx.rotate(tilt);
+  ring(Math.PI, TAU);
+  drawDiscoBall(r);
+  ring(0, Math.PI);
+  ctx.restore();
+  // dancers on the front of the outer-middle ring
+  const c = Math.cos(tilt), sn = Math.sin(tilt);
+  const showArio = state === 'party' || (state === 'arrive' && arriveT > 3.5);
+  for (const d of dancers) {
+    if (d.ario && !showArio) continue;
+    const a = Math.PI * (0.1 + 0.8 * d.slot / 8), R = 1.72 * r, px = R * Math.cos(a), py = R * flat * Math.sin(a);
+    d.x = x + px * c - py * sn; d.y = y + px * sn + py * c; d.s = r * (d.ario ? 0.21 : 0.15);
+  }
+  const desc = state === 'party' ? 1 : state === 'arrive' ? clamp((arriveT - 3.5) / 2, 0, 1) : 0;
+  const ario = dancers.find(d => d.ario);
+  if (showArio && desc < 1) { // Ario floats out of the UFO and drifts down to the ring in a glowing beam
+    const e = desc * desc * (3 - 2 * desc), u = 46 * S + 14, s0 = u * 0.22;
+    const sx = player.x, sy = player.y - u * 0.2 + s0 * 1.5; // starts at the dome
+    const fx = lerp(sx, ario.x, e) + Math.sin(time * 3) * u * 0.18 * (1 - e), fy = lerp(sy, ario.y, e), fs = lerp(s0, ario.s, e);
+    const beamA = Math.min(1, desc * 6) * Math.min(1, (1 - desc) * 6);
+    const bx0 = player.x, by0 = player.y + u * 0.18, bw1 = Math.max(fs * 1.8, u * 0.5);
+    const bg = ctx.createLinearGradient(0, by0, 0, ario.y); bg.addColorStop(0, `rgba(160,255,235,${0.55 * beamA})`); bg.addColorStop(1, `rgba(160,255,235,${0.12 * beamA})`);
+    ctx.save(); ctx.fillStyle = bg; ctx.beginPath(); ctx.moveTo(bx0 - u * 0.3, by0); ctx.lineTo(bx0 + u * 0.3, by0); ctx.lineTo(ario.x + bw1, ario.y); ctx.lineTo(ario.x - bw1, ario.y); ctx.closePath(); ctx.fill();
+    ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = `rgba(255,255,255,${0.9 * beamA})`;
+    for (let i = 0; i < 10; i++) { const k = (time * 0.6 + i * 0.173) % 1, bxk = lerp(bx0, ario.x, k) + Math.sin(time * 5 + i * 2) * lerp(u * 0.25, bw1, k), byk = lerp(by0, ario.y, k); ctx.beginPath(); ctx.arc(bxk, byk, (2 + (i % 3)) * S, 0, TAU); ctx.fill(); }
+    ctx.restore();
+    ario.fx = fx; ario.fy = fy; ario.fs = fs;
+  }
+  [...dancers].filter(d => !(d.ario && !showArio)).sort((a, b) => a.y - b.y).forEach(d => {
+    if (d.ario && desc < 1) { drawAlien(d.fx, d.fy, d.fs, d.color, time, d.variant, d.phase, 0, true); return; }
+    if (state === 'party' && d.ario) { ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.beginPath(); ctx.ellipse(d.x, d.y, d.s * 1.2, d.s * 0.3, 0, 0, TAU); ctx.fill(); }
+    drawAlien(d.x, d.y, d.s, d.color, time, d.variant, d.phase, d.jump);
+  });
+}
+
+function drawUFO(x, y, s, flame, ang = 0, alpha = 1) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(ang * 0.6); ctx.globalAlpha = alpha;
+  // glow under the saucer
+  const gg = ctx.createRadialGradient(0, s * 0.45, 0, 0, s * 0.45, s * 1.1); gg.addColorStop(0, `rgba(120,255,220,${0.45 * flame})`); gg.addColorStop(1, 'transparent');
+  ctx.fillStyle = gg; ctx.fillRect(-s * 1.2, s * 0.2, s * 2.4, s * 1.2);
+  // speed mode blasters on the back
+  if (boost > 0.02) {
+    for (const oy of [-0.12, 0.14]) {
+      const len = s * (1.4 + 2.4 * boost) * (0.85 + Math.random() * 0.3), bx = -s * 1.2, by = s * oy;
+      ctx.save(); ctx.globalAlpha = alpha * Math.min(1, boost * 2);
+      let fg = ctx.createLinearGradient(bx, 0, bx - len, 0); fg.addColorStop(0, '#ffffff'); fg.addColorStop(0.15, '#ffe66d'); fg.addColorStop(0.5, '#ff7a1a'); fg.addColorStop(1, 'rgba(255,60,0,0)');
+      ctx.fillStyle = fg; ctx.shadowColor = '#ff8a2a'; ctx.shadowBlur = s * 0.4;
+      ctx.beginPath(); ctx.moveTo(bx + s * 0.05, by - s * 0.13); ctx.lineTo(bx - len, by); ctx.lineTo(bx + s * 0.05, by + s * 0.13); ctx.fill();
+      ctx.restore();
+      ctx.fillStyle = '#6a7090'; ctx.beginPath(); ctx.roundRect(bx, by - s * 0.1, s * 0.4, s * 0.2, s * 0.05); ctx.fill();
+      ctx.fillStyle = '#2a2f4e'; ctx.fillRect(bx, by - s * 0.06, s * 0.05, s * 0.12);
+    }
+  }
+  // dome
+  const pilotOut = state === 'party' || (state === 'arrive' && arriveT > 3.5);
+  ctx.fillStyle = 'rgba(150,230,255,.55)'; ctx.strokeStyle = 'rgba(220,250,255,.9)'; ctx.lineWidth = s * 0.05;
+  ctx.beginPath(); ctx.ellipse(0, -s * 0.12, s * 0.5, s * 0.52, 0, Math.PI, TAU); ctx.closePath(); ctx.fill(); ctx.stroke();
+  if (!pilotOut) { // Ario flying the UFO
+    ctx.save(); ctx.translate(0, -s * 0.2); ctx.fillStyle = '#6bff5a'; ctx.beginPath(); ctx.ellipse(0, 0, s * 0.28, s * 0.24, 0, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#6bff5a'; ctx.lineWidth = s * 0.04; ctx.beginPath(); ctx.moveTo(-s * 0.1, -s * 0.2); ctx.lineTo(-s * 0.16, -s * 0.36); ctx.moveTo(s * 0.1, -s * 0.2); ctx.lineTo(s * 0.16, -s * 0.36); ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(-s * 0.1, -s * 0.02, s * 0.08, 0, TAU); ctx.arc(s * 0.1, -s * 0.02, s * 0.08, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#222'; ctx.beginPath(); ctx.arc(-s * 0.08, -s * 0.02, s * 0.04, 0, TAU); ctx.arc(s * 0.12, -s * 0.02, s * 0.04, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+  // saucer body
+  let g = ctx.createLinearGradient(0, -s * 0.2, 0, s * 0.3); g.addColorStop(0, '#e6e9f5'); g.addColorStop(0.5, '#a3abc9'); g.addColorStop(1, '#5a6288');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(0, 0, s * 1.15, s * 0.3, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#3b4270'; ctx.beginPath(); ctx.ellipse(0, s * 0.1, s * 0.75, s * 0.18, 0, 0, Math.PI); ctx.fill();
+  // blinking lights
+  for (let i = 0; i < 5; i++) {
+    const lx = (i - 2) * s * 0.42, on = Math.floor(time * 6 + i) % 3 === 0, hue = [330, 50, 170, 280, 200][i];
+    ctx.fillStyle = `hsl(${hue},100%,${on ? 70 : 40}%)`; ctx.shadowColor = `hsl(${hue},100%,60%)`; ctx.shadowBlur = on ? s * 0.25 : 0;
+    ctx.beginPath(); ctx.arc(lx, s * 0.02 + Math.abs(i - 2) * 0.01 * s, s * 0.075, 0, TAU); ctx.fill();
+  }
+  ctx.shadowBlur = 0;
+  ctx.restore();
+}
+
+function drawPlanetObstacle(o) {
+  const r = o.r, spin = o.lon0 + time * o.sp, t = o.ptype;
+  if (t === 6) { // lumpy dwarf planet, tumbling
+    ctx.rotate(o.rot);
+    const g = ctx.createRadialGradient(-r * 0.3, -r * 0.3, r * 0.1, 0, 0, r * 1.1); g.addColorStop(0, o.c0); g.addColorStop(1, o.c1);
+    ctx.fillStyle = g; ctx.strokeStyle = '#4a3d66'; ctx.lineWidth = 3 * S; ctx.beginPath();
+    o.pts.forEach((q, i) => { const px = Math.cos(q.a) * r * q.d, py = Math.sin(q.a) * r * q.d; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = 'rgba(60,40,90,.4)'; o.crat.forEach(c => { ctx.beginPath(); ctx.arc(Math.cos(c.a) * c.d * r, Math.sin(c.a) * c.d * r, c.r * r, 0, TAU); ctx.fill(); });
+    return;
+  }
+  if (t === 2) ctx.rotate(o.tilt);
+  const ring = (a0, a1) => { o.ringCols.forEach(([c, R, w]) => { ctx.strokeStyle = c; ctx.lineWidth = w * r; ctx.beginPath(); ctx.ellipse(0, 0, R * r, R * r * 0.27, 0, a0, a1); ctx.stroke(); }); };
+  if (t === 2) ring(Math.PI, TAU);
+  // atmosphere glow + base sphere
+  const g = ctx.createRadialGradient(-r * 0.35, -r * 0.35, r * 0.1, 0, 0, r); g.addColorStop(0, o.c0); g.addColorStop(1, o.c1);
+  ctx.save(); ctx.shadowColor = o.atm; ctx.shadowBlur = r * (t === 4 ? 0.45 : 0.28); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.fill(); ctx.restore();
+  ctx.save(); ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.clip();
+  if (o.bands) o.bands.forEach(b => { ctx.fillStyle = b.c; ctx.fillRect(-r, b.y * r - b.h * r / 2, r * 2, b.h * r); });
+  for (const f of o.feats) {
+    const L = f.lon + spin, cz = Math.cos(L); if (cz <= 0.05) continue;
+    const x = r * Math.cos(f.lat) * Math.sin(L), y = r * Math.sin(f.lat);
+    ctx.fillStyle = f.c; ctx.beginPath(); ctx.ellipse(x, y, f.w * r * cz * Math.max(0.3, Math.cos(f.lat)), f.h * r, 0, 0, TAU); ctx.fill();
+  }
+  if (t === 3) { ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 2 * S; ctx.beginPath(); [[-0.6, -0.3, 0.1, 0.2, 0.5, 0.5], [0.3, -0.7, -0.1, -0.1, -0.4, 0.3]].forEach(([x0, y0, x1, y1, x2, y2]) => { ctx.moveTo(x0 * r, y0 * r); ctx.lineTo(x1 * r, y1 * r); ctx.lineTo(x2 * r, y2 * r); }); ctx.stroke(); }
+  const sh = ctx.createRadialGradient(-r * 0.4, -r * 0.4, r * 0.5, -r * 0.4, -r * 0.4, r * 1.75); sh.addColorStop(0, 'rgba(0,0,20,0)'); sh.addColorStop(1, 'rgba(0,0,25,.72)');
+  ctx.fillStyle = sh; ctx.fillRect(-r, -r, r * 2, r * 2);
+  ctx.restore();
+  if (t === 2) ring(0, Math.PI);
+}
+
+function drawObstacle(o) {
+  ctx.save(); ctx.translate(o.x, o.y);
+  if (o.kind === 'planet') { drawPlanetObstacle(o); }
+  else if (o.kind === 'ast') {
+    ctx.rotate(o.rot); ctx.fillStyle = '#9a8472'; ctx.strokeStyle = '#5b4d41'; ctx.lineWidth = 3 * S; ctx.beginPath();
+    o.pts.forEach((p, i) => { const px = Math.cos(p.a) * o.r * p.d, py = Math.sin(p.a) * o.r * p.d; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = 'rgba(70,55,45,.5)';
+    [[-0.3, -0.2, 0.22], [0.25, 0.25, 0.18], [0.2, -0.35, 0.12]].forEach(([cx, cy, cr]) => { ctx.beginPath(); ctx.arc(cx * o.r, cy * o.r, cr * o.r, 0, TAU); ctx.fill(); });
+  } else if (o.kind === 'comet') {
+    const g = ctx.createLinearGradient(0, 0, o.r * 9, 0); g.addColorStop(0, 'rgba(140,220,255,.9)'); g.addColorStop(1, 'rgba(140,220,255,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(0, -o.r); ctx.lineTo(o.r * 9, 0); ctx.lineTo(0, o.r); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.shadowColor = '#7fe0ff'; ctx.shadowBlur = 20 * S; ctx.beginPath(); ctx.arc(0, 0, o.r, 0, TAU); ctx.fill();
+  } else {
+    ctx.rotate(o.rot); const r = o.r;
+    ctx.fillStyle = '#3a6fd8'; ctx.fillRect(-r * 1.9, -r * 0.35, r * 1.2, r * 0.7); ctx.fillRect(r * 0.7, -r * 0.35, r * 1.2, r * 0.7);
+    ctx.strokeStyle = '#9cc0ff'; ctx.lineWidth = 2 * S; ctx.strokeRect(-r * 1.9, -r * 0.35, r * 1.2, r * 0.7); ctx.strokeRect(r * 0.7, -r * 0.35, r * 1.2, r * 0.7);
+    ctx.fillStyle = '#c9ccd6'; ctx.fillRect(-r * 0.7, -r * 0.6, r * 1.4, r * 1.2);
+    ctx.fillStyle = '#ff5c5c'; ctx.beginPath(); ctx.arc(0, 0, r * 0.25, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#c9ccd6'; ctx.lineWidth = 3 * S; ctx.beginPath(); ctx.moveTo(0, -r * 0.6); ctx.lineTo(0, -r * 1.1); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawStar(x, y, r, rot) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.fillStyle = '#ffe66d'; ctx.shadowColor = '#ffd93d'; ctx.shadowBlur = 14 * S; ctx.beginPath();
+  for (let i = 0; i < 10; i++) { const rr = i % 2 ? r * 0.45 : r; const a = i / 10 * TAU - Math.PI / 2; i ? ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr) : ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+  ctx.closePath(); ctx.fill(); ctx.restore();
+}
+
+function drawHUD() {
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.font = `${30 * S + 10}px system-ui, sans-serif`;
+  let hx = 16; for (let i = 0; i < 3; i++) { ctx.globalAlpha = i < lives ? 1 : 0.25; ctx.fillText('❤️', hx + i * (36 * S + 14), 30 * S + 14); } ctx.globalAlpha = 1;
+  ctx.font = `bold ${24 * S + 8}px "Chalkboard SE","Comic Sans MS",sans-serif`; ctx.fillStyle = '#ffe66d'; ctx.textAlign = 'right'; ctx.fillText(`⭐ ${starsGot}`, W - 16, 30 * S + 14);
+  const bw = Math.min(520, W * 0.42), bx = W / 2 - bw / 2, by = 30 * S + 14, p = clamp(prog, 0, 1);
+  ctx.fillStyle = 'rgba(255,255,255,.2)'; ctx.beginPath(); ctx.roundRect(bx, by - 7, bw, 14, 7); ctx.fill();
+  ctx.fillStyle = '#ff6ad5'; ctx.beginPath(); ctx.roundRect(bx, by - 7, Math.max(14, bw * p), 14, 7); ctx.fill();
+  ctx.textAlign = 'center'; ctx.font = '26px system-ui'; ctx.fillText('🪩', bx + bw + 20, by + 1); ctx.fillText('🛸', bx + bw * p, by + 1);
+  // speed mode tracker
+  ctx.textAlign = 'left'; ctx.font = `${26 * S + 8}px system-ui, sans-serif`;
+  for (let i = 0; i < 2; i++) { ctx.globalAlpha = i < speedLeft ? 1 : 0.22; ctx.fillText('⚡', 16 + i * (32 * S + 12), 30 * S + 14 + 36 * S + 24); }
+  ctx.globalAlpha = 1;
+  if (speedT > 0) {
+    ctx.fillStyle = 'rgba(255,255,255,.2)'; ctx.beginPath(); ctx.roundRect(bx, by + 22, bw, 10, 5); ctx.fill();
+    ctx.fillStyle = '#ffb347'; ctx.beginPath(); ctx.roundRect(bx, by + 22, Math.max(10, bw * speedT / SPEED_TIME), 10, 5); ctx.fill();
+  }
+  if (banner) {
+    const dd = banner.d || 3, a = clamp(banner.t, 0, 1) * clamp((dd - banner.t) * 3, 0, 1);
+    ctx.globalAlpha = clamp(a, 0, 1); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const lines = banner.text.split('\n'); let fs = 34 * S + 10;
+    const setF = () => { ctx.font = `bold ${fs}px "Chalkboard SE","Comic Sans MS",sans-serif`; }; setF();
+    const tw = Math.max(...lines.map(l => ctx.measureText(l).width)); if (tw > W * 0.9) { fs *= W * 0.9 / tw; setF(); } // keep it on screen
+    ctx.fillStyle = '#fff'; ctx.strokeStyle = '#6a2fd0'; ctx.lineWidth = 6; ctx.lineJoin = 'round';
+    lines.forEach((l, k) => { const ly = H / 2 + (k - (lines.length - 1) / 2) * fs * 1.3; ctx.strokeText(l, W / 2, ly); ctx.fillText(l, W / 2, ly); });
+    ctx.globalAlpha = 1;
+  }
+}
+
+function draw() {
+  ctx.save();
+  if (shake > 0) ctx.translate(rand(-1, 1) * shake * 30 * S, rand(-1, 1) * shake * 30 * S);
+  drawBackground();
+  if (boost > 0.03) drawSpeedLines();
+  const showSat = state === 'arrive' || state === 'party' || ((state === 'play' || state === 'oops') && prog > 0.44);
+  if (showSat) { const sat = satPos(); sat.y += Math.sin(time * 1.2) * 5 * S; drawPlanet(sat); }
+  for (const p of pickups) drawStar(p.x, p.y + Math.sin(p.t * 4) * 5 * S, p.r, p.t * 2);
+  obstacles.forEach(drawObstacle);
+  if (state === 'title') drawUFO(W * 0.5, H * 0.62 + Math.sin(time * 2) * 10, 70 * S + 20, 1, -0.1);
+  else if (state === 'party') drawUFO(player.x, player.y, 46 * S + 12, 0.5, -0.35);
+  else if (state === 'arrive') drawUFO(player.x, player.y, 46 * S + 14, 1, 0);
+  else {
+    const blink = inv > 0 && Math.floor(time * 12) % 2 === 0;
+    const tilt = clamp((player.ty - player.y) * 0.006, -0.4, 0.4);
+    if (state !== 'oops') drawUFO(player.x, player.y, 46 * S + 14, 1, tilt, blink ? 0.3 : 1);
+  }
+  for (const p of parts) {
+    ctx.globalAlpha = clamp(p.life / (p.kind === 'conf' ? 0.8 : p.max), 0, 1); ctx.fillStyle = p.c;
+    if (p.kind === 'conf') { ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); ctx.restore(); }
+    else { ctx.beginPath(); ctx.arc(p.x, p.y, p.s, 0, TAU); ctx.fill(); }
+  }
+  ctx.globalAlpha = 1;
+  if (state === 'play' || state === 'oops' || state === 'arrive') drawHUD();
+  if (state === 'arrive' || state === 'party') {
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    const txt = state === 'arrive' ? 'You made it!! 🪩' : 'DANCE PARTY!! 🎉';
+    const bounce = state === 'party' ? Math.sin(time * 8) * 6 * S : 0;
+    ctx.font = `bold ${54 * S + 14}px "Chalkboard SE","Comic Sans MS",sans-serif`; ctx.fillStyle = `hsl(${(time * 120) % 360},100%,75%)`; ctx.strokeStyle = '#4b1fa0'; ctx.lineWidth = 8;
+    ctx.strokeText(txt, W / 2, H * 0.14 + bounce); ctx.fillText(txt, W / 2, H * 0.14 + bounce);
+    if (state === 'party') {
+      ctx.fillStyle = '#ffe66d'; ctx.strokeStyle = '#4b1fa0'; ctx.lineWidth = 6;
+      const msg = `⭐ You collected ${starsGot} of ${starsSpawned} stars! ⭐`, y2 = H * 0.14 + 54 * S + 30;
+      ctx.font = `bold ${30 * S + 10}px "Chalkboard SE","Comic Sans MS",sans-serif`; ctx.strokeText(msg, W / 2, y2); ctx.fillText(msg, W / 2, y2);
+      const tip = 'Tap the aliens to make them jump!', y3 = y2 + 34 * S + 16;
+      ctx.font = `${20 * S + 8}px "Chalkboard SE","Comic Sans MS",sans-serif`; ctx.fillStyle = '#fff'; ctx.lineWidth = 4; ctx.strokeText(tip, W / 2, y3); ctx.fillText(tip, W / 2, y3);
+    }
+  }
+  ctx.restore();
+}
+
+// ---------- loop ----------
+let last = performance.now();
+function frame(ts) { const dt = Math.min(0.05, (ts - last) / 1000); last = ts; update(dt); draw(); requestAnimationFrame(frame); }
+titleScreen();
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
